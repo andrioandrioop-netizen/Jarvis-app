@@ -1,0 +1,464 @@
+name: Build Jarvis APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Generate Android project
+        run: |
+          mkdir -p jarvis/app/src/main/java/com/jarvis/app
+          cd jarvis
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'Jarvis'
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.jarvis.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.jarvis.app'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '0.1'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:label="Jarvis"
+                  android:icon="@android:drawable/sym_def_app_icon"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
+                  android:allowBackup="false">
+
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <activity
+                      android:name=".VoiceActivity"
+                      android:exported="false"
+                      android:excludeFromRecents="true"
+                      android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="floating voice assistant bubble" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/jarvis/app/MainActivity.java <<'EOF'
+          package com.jarvis.app;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+
+              private Button btn(String text, View.OnClickListener l) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setOnClickListener(l);
+                  return b;
+              }
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+                  }
+                  int p = (int) (20 * getResources().getDisplayMetrics().density);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(p, p, p, p);
+
+                  TextView info = new TextView(this);
+                  info.setTextSize(16);
+                  info.setText("Jarvis\n\n1. Allow \"Display over other apps\".\n2. Start the bubble.\n3. In any app, tap the floating J and say a command, like \"open YouTube\", \"search cute cats\", \"call mom\" or \"navigate to the airport\".\n\nLong-press the J to turn it off.\n");
+                  root.addView(info);
+
+                  root.addView(btn("1. Allow display over other apps", v -> {
+                      Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              Uri.parse("package:" + getPackageName()));
+                      startActivity(i);
+                  }));
+
+                  root.addView(btn("2. Start the Jarvis bubble", v -> {
+                      if (!Settings.canDrawOverlays(this)) {
+                          Toast.makeText(this, "Allow display over other apps first.", Toast.LENGTH_LONG).show();
+                          return;
+                      }
+                      startForegroundService(new Intent(this, OverlayService.class));
+                      Toast.makeText(this, "Bubble started. Switch to any app.", Toast.LENGTH_LONG).show();
+                  }));
+
+                  root.addView(btn("Stop the bubble", v -> stopService(new Intent(this, OverlayService.class))));
+
+                  TextView label = new TextView(this);
+                  label.setTextSize(14);
+                  label.setPadding(0, p, 0, 0);
+                  label.setText("Contacts for calling and texting (name=number, separated by commas)");
+                  root.addView(label);
+
+                  final SharedPreferences prefs = getSharedPreferences("jarvis", 0);
+                  final EditText contacts = new EditText(this);
+                  contacts.setHint("mom=+15551234567, sam=5557654321");
+                  contacts.setText(prefs.getString("contacts", ""));
+                  root.addView(contacts);
+
+                  root.addView(btn("Save contacts", v -> {
+                      prefs.edit().putString("contacts", contacts.getText().toString()).apply();
+                      Toast.makeText(this, "Saved.", Toast.LENGTH_SHORT).show();
+                  }));
+
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(root);
+                  setContentView(sv);
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/jarvis/app/VoiceActivity.java <<'EOF'
+          package com.jarvis.app;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.speech.RecognizerIntent;
+          import android.widget.Toast;
+          import java.util.ArrayList;
+
+          public class VoiceActivity extends Activity {
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                  i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Jarvis is listening");
+                  try {
+                      startActivityForResult(i, 1);
+                  } catch (Exception e) {
+                      Toast.makeText(this, "No speech recognizer found on this phone.", Toast.LENGTH_LONG).show();
+                      finish();
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  super.onActivityResult(req, res, data);
+                  if (res == RESULT_OK && data != null) {
+                      ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                      if (r != null && !r.isEmpty()) {
+                          Commands.run(this, r.get(0));
+                      }
+                  }
+                  finish();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/jarvis/app/Commands.java <<'EOF'
+          package com.jarvis.app;
+
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.net.Uri;
+          import android.widget.Toast;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+
+          public class Commands {
+
+              private static Matcher match(String re, String s) {
+                  Matcher m = Pattern.compile(re).matcher(s);
+                  return m.find() ? m : null;
+              }
+
+              private static void toast(Context c, String msg) {
+                  Toast.makeText(c, msg, Toast.LENGTH_LONG).show();
+              }
+
+              private static void go(Context c, Intent i, String msg) {
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  try {
+                      toast(c, msg);
+                      c.startActivity(i);
+                  } catch (Exception e) {
+                      toast(c, "I couldn't do that on this phone.");
+                  }
+              }
+
+              static void run(Context c, String raw) {
+                  String s = raw.toLowerCase(Locale.ROOT).trim()
+                          .replaceAll("[.!?,]+$", "")
+                          .replaceFirst("^jarvis[ ,]*", "");
+                  Matcher m;
+
+                  if ((m = match("^(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$", s)) != null) {
+                      openApp(c, m.group(1));
+                  } else if ((m = match("^(?:call|phone|dial)\\s+(.+)$", s)) != null) {
+                      String n = numberFor(c, m.group(1));
+                      if (n.isEmpty()) {
+                          toast(c, "I don't have a number for " + m.group(1) + ". Add it in the Jarvis app.");
+                      } else {
+                          go(c, new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + n)), "Calling " + m.group(1));
+                      }
+                  } else if ((m = match("^(?:text|message|sms)\\s+(.+?)\\s+(?:saying|that says|say)\\s+(.+)$", s)) != null) {
+                      String n = numberFor(c, m.group(1));
+                      if (n.isEmpty()) {
+                          toast(c, "I don't have a number for " + m.group(1) + ". Add it in the Jarvis app.");
+                      } else {
+                          Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + n));
+                          i.putExtra("sms_body", m.group(2));
+                          go(c, i, "Opening a text to " + m.group(1));
+                      }
+                  } else if ((m = match("^(?:play\\s+(.+?)\\s+on youtube|search youtube for\\s+(.+))$", s)) != null) {
+                      String q = m.group(1) != null ? m.group(1) : m.group(2);
+                      go(c, new Intent(Intent.ACTION_VIEW,
+                              Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q))),
+                              "Searching YouTube for " + q);
+                  } else if ((m = match("^(?:navigate to|directions to|take me to)\\s+(.+)$", s)) != null) {
+                      go(c, new Intent(Intent.ACTION_VIEW,
+                              Uri.parse("https://www.google.com/maps/dir/?api=1&destination=" + Uri.encode(m.group(1)))),
+                              "Getting directions to " + m.group(1));
+                  } else if ((m = match("^(?:search(?: the web| google)?(?: for)?|google)\\s+(.+)$", s)) != null) {
+                      go(c, new Intent(Intent.ACTION_VIEW,
+                              Uri.parse("https://www.google.com/search?q=" + Uri.encode(m.group(1)))),
+                              "Searching for " + m.group(1));
+                  } else {
+                      toast(c, "I can't do that yet: " + raw);
+                  }
+              }
+
+              private static void openApp(Context c, String name) {
+                  PackageManager pm = c.getPackageManager();
+                  Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  List<ResolveInfo> apps = pm.queryIntentActivities(q, 0);
+                  String bestPkg = null;
+                  String bestLabel = null;
+                  int best = 0;
+                  for (ResolveInfo r : apps) {
+                      String label = r.loadLabel(pm).toString().toLowerCase(Locale.ROOT);
+                      int score = 0;
+                      if (label.equals(name)) score = 3;
+                      else if (label.contains(name)) score = 2;
+                      else if (label.length() >= 3 && name.contains(label)) score = 1;
+                      if (score > best) {
+                          best = score;
+                          bestPkg = r.activityInfo.packageName;
+                          bestLabel = label;
+                      }
+                  }
+                  if (bestPkg == null) {
+                      toast(c, "I couldn't find an app called " + name);
+                      return;
+                  }
+                  Intent launch = pm.getLaunchIntentForPackage(bestPkg);
+                  if (launch == null) {
+                      toast(c, "I couldn't open " + bestLabel);
+                      return;
+                  }
+                  go(c, launch, "Opening " + bestLabel);
+              }
+
+              private static String numberFor(Context c, String name) {
+                  String digits = name.replaceAll("[\\s-]", "");
+                  if (digits.matches("\\+?\\d{4,}")) return digits;
+                  String list = c.getSharedPreferences("jarvis", 0).getString("contacts", "");
+                  for (String part : list.split(",")) {
+                      String[] p = part.split("=");
+                      if (p.length == 2 && p[0].trim().toLowerCase(Locale.ROOT).equals(name.trim())) {
+                          return p[1].replaceAll("[\\s-]", "");
+                      }
+                  }
+                  return "";
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/jarvis/app/OverlayService.java <<'EOF'
+          package com.jarvis.app;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class OverlayService extends Service {
+
+              private WindowManager wm;
+              private TextView bubble;
+              private WindowManager.LayoutParams lp;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private int startX, startY;
+              private float touchX, touchY;
+              private boolean moved;
+
+              private final Runnable longPress = new Runnable() {
+                  @Override
+                  public void run() {
+                      moved = true;
+                      Toast.makeText(OverlayService.this, "Jarvis turned off", Toast.LENGTH_SHORT).show();
+                      stopSelf();
+                  }
+              };
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  startAsForeground();
+                  if (bubble == null) {
+                      if (!Settings.canDrawOverlays(this)) {
+                          stopSelf();
+                          return START_NOT_STICKY;
+                      }
+                      addBubble();
+                  }
+                  return START_STICKY;
+              }
+
+              private void startAsForeground() {
+                  NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                  nm.createNotificationChannel(new NotificationChannel("jarvis", "Jarvis bubble", NotificationManager.IMPORTANCE_LOW));
+                  Notification n = new Notification.Builder(this, "jarvis")
+                          .setContentTitle("Jarvis is on")
+                          .setContentText("Tap the floating J to talk. Long-press it to turn it off.")
+                          .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                          .build();
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                  } else {
+                      startForeground(1, n);
+                  }
+              }
+
+              private void addBubble() {
+                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                  float d = getResources().getDisplayMetrics().density;
+                  int size = (int) (56 * d);
+
+                  bubble = new TextView(this);
+                  bubble.setText("J");
+                  bubble.setGravity(Gravity.CENTER);
+                  bubble.setTextSize(22);
+                  bubble.setTypeface(Typeface.DEFAULT_BOLD);
+                  bubble.setTextColor(Color.parseColor("#070B12"));
+                  bubble.setContentDescription("Jarvis. Tap to talk. Long press to turn off.");
+                  GradientDrawable g = new GradientDrawable();
+   
